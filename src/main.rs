@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod drag;
+mod focus;
 
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -65,6 +66,7 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
 struct Tray {
     _icon: tray_icon::TrayIcon,
     presets: Vec<(CheckMenuItem, u32)>,
+    focus_item: CheckMenuItem,
     quit_id: MenuId,
 }
 
@@ -72,6 +74,13 @@ impl Tray {
     fn handle(&self, event: MenuEvent) {
         if event.id == self.quit_id {
             std::process::exit(0);
+        }
+        if event.id == *self.focus_item.id() {
+            // Click pe tick khud flip ho chuka hai.
+            focus::set(self.focus_item.is_checked());
+            // Windows ne jo actually save kiya, wahi dikhao.
+            self.focus_item.set_checked(focus::is_enabled());
+            return;
         }
         let Some(&(_, ms)) = self.presets.iter().find(|(item, _)| *item.id() == event.id) else {
             return;
@@ -99,8 +108,10 @@ fn build_tray() -> Tray {
             (item, ms)
         })
         .collect();
+    let focus_item = CheckMenuItem::new("focus on hover", true, focus::is_enabled(), None);
     let quit_item = MenuItem::new("quit", true, None);
     menu.append(&submenu).unwrap();
+    menu.append(&focus_item).unwrap();
     menu.append(&quit_item).unwrap();
 
     let tray_icon = TrayIconBuilder::new()
@@ -113,6 +124,7 @@ fn build_tray() -> Tray {
     Tray {
         _icon: tray_icon,
         presets,
+        focus_item,
         quit_id: quit_item.id().clone(),
     }
 }
