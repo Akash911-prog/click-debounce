@@ -1,6 +1,8 @@
 // Release build mein console window nahi aayegi.
 #![windows_subsystem = "windows"]
 
+mod drag;
+
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
@@ -8,10 +10,13 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, Submenu}
 use tray_icon::{Icon, TrayIconBuilder};
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
     UnhookWindowsHookEx, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_LBUTTONDOWN,
-    WM_LBUTTONUP,
+    WM_LBUTTONUP, WM_MOUSEMOVE,
 };
 
 // Release ke baad itne ms ke andar aaya naya press = bounce, ignore.
@@ -35,13 +40,21 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                         SWALLOW_UP.store(true, Relaxed);
                         return 1; // click khaa gaye
                     }
+                    if drag::start(info.pt) {
+                        return 1;
+                    }
                 }
                 WM_LBUTTONUP => {
                     if SWALLOW_UP.swap(false, Relaxed) {
                         return 1; // swallowed press ka release bhi khaao
                     }
                     LAST_UP.store(info.time, Relaxed);
+                    if drag::stop() {
+                        return 1;
+                    }
                 }
+                // Move ko swallow nahi karna, warna cursor freeze ho jayega.
+                WM_MOUSEMOVE => drag::update(info.pt),
                 _ => {}
             }
         }
@@ -107,6 +120,9 @@ fn build_tray() -> Tray {
 fn main() {
     let tray = build_tray();
     unsafe {
+        // Iske bina scaled displays pe window jump karegi.
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
         let h = SetWindowsHookExW(WH_MOUSE_LL, Some(hook), GetModuleHandleW(null()), 0);
         if h.is_null() {
             return;
