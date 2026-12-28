@@ -3,9 +3,8 @@
 
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::thread;
 
-use tray_icon::menu::{Menu, MenuEvent, MenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, Submenu};
 use tray_icon::{Icon, TrayIconBuilder};
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -17,7 +16,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 // Release ke baad itne ms ke andar aaya naya press = bounce, ignore.
 // Abhi bhi double click ho raha ho toh badha do (60-80), real clicks katne lagein toh ghata do.
-const DEBOUNCE_MS: u32 = 60;
+static DEBOUNCE_MS: AtomicU32 = AtomicU32::new(60);
+const PRESETS: [u32; 5] = [30, 40, 60, 80, 100];
 
 static LAST_UP: AtomicU32 = AtomicU32::new(0);
 static SWALLOW_UP: AtomicBool = AtomicBool::new(false);
@@ -31,7 +31,7 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             match wparam as u32 {
                 WM_LBUTTONDOWN => {
                     let gap = info.time.wrapping_sub(LAST_UP.load(Relaxed));
-                    if gap < DEBOUNCE_MS {
+                    if gap < DEBOUNCE_MS.load(Relaxed) {
                         SWALLOW_UP.store(true, Relaxed);
                         return 1; // click khaa gaye
                     }
@@ -49,13 +49,46 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     CallNextHookEx(null_mut(), code, wparam, lparam)
 }
 
-fn run_tray() -> tray_icon::TrayIcon {
+struct Tray {
+    _icon: tray_icon::TrayIcon,
+    presets: Vec<(CheckMenuItem, u32)>,
+    quit_id: MenuId,
+}
+
+impl Tray {
+    fn handle(&self, event: MenuEvent) {
+        if event.id == self.quit_id {
+            std::process::exit(0);
+        }
+        let Some(&(_, ms)) = self.presets.iter().find(|(item, _)| *item.id() == event.id) else {
+            return;
+        };
+        DEBOUNCE_MS.store(ms, Relaxed);
+        // Sirf selected preset pe tick rahe.
+        for (item, value) in &self.presets {
+            item.set_checked(*value == ms);
+        }
+    }
+}
+
+fn build_tray() -> Tray {
     let rgba: Vec<u8> = vec![31, 224, 212, 255].repeat(16 * 16);
     let icon = Icon::from_rgba(rgba, 16, 16).unwrap();
 
     let menu = Menu::new();
+    let submenu = Submenu::new("debounce", true);
+    let current = DEBOUNCE_MS.load(Relaxed);
+    let presets: Vec<(CheckMenuItem, u32)> = PRESETS
+        .iter()
+        .map(|&ms| {
+            let item = CheckMenuItem::new(format!("{ms} ms"), true, ms == current, None);
+            submenu.append(&item).unwrap();
+            (item, ms)
+        })
+        .collect();
     let quit_item = MenuItem::new("quit", true, None);
-    let _ = menu.append(&quit_item).unwrap();
+    menu.append(&submenu).unwrap();
+    menu.append(&quit_item).unwrap();
 
     let tray_icon = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
@@ -64,20 +97,15 @@ fn run_tray() -> tray_icon::TrayIcon {
         .build()
         .unwrap();
 
-    let quit_id = quit_item.id().clone();
-    thread::spawn(move || {
-        while let Ok(event) = MenuEvent::receiver().recv() {
-            if event.id == quit_id {
-                std::process::exit(0);
-            }
-        }
-    });
-
-    tray_icon
+    Tray {
+        _icon: tray_icon,
+        presets,
+        quit_id: quit_item.id().clone(),
+    }
 }
 
 fn main() {
-    let _tray = run_tray();
+    let tray = build_tray();
     unsafe {
         let h = SetWindowsHookExW(WH_MOUSE_LL, Some(hook), GetModuleHandleW(null()), 0);
         if h.is_null() {
@@ -88,6 +116,9 @@ fn main() {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            while let Ok(event) = MenuEvent::receiver().try_recv() {
+                tray.handle(event);
+            }
         }
 
         UnhookWindowsHookEx(h);
