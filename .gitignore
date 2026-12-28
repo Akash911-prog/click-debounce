@@ -1,1 +1,3 @@
 /target
+*.patch
+focus-on-hover.patch
