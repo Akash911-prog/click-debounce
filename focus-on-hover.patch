@@ -1,0 +1,117 @@
+From 9aefb38230376af9e34bc6d9c4e0632208960017 Mon Sep 17 00:00:00 2001
+From: Akash <Akashsamanta0571@gmail.com>
+Date: Mon, 28 Dec 2026 16:41:14 +0000
+Subject: [PATCH] feat: focus on hover toggle in tray
+
+---
+ src/focus.rs | 45 +++++++++++++++++++++++++++++++++++++++++++++
+ src/main.rs  | 12 ++++++++++++
+ 2 files changed, 57 insertions(+)
+ create mode 100644 src/focus.rs
+
+diff --git a/src/focus.rs b/src/focus.rs
+new file mode 100644
+index 0000000..3e65b65
+--- /dev/null
++++ b/src/focus.rs
+@@ -0,0 +1,45 @@
++//! Focus on hover, Windows ki built-in "active window tracking" se.
++//! Setting Windows khud save karta hai, isliye restart ke baad bhi rehti hai.
++
++use std::ffi::c_void;
++
++use windows_sys::Win32::UI::WindowsAndMessaging::{
++    SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_GETACTIVEWINDOWTRACKING,
++    SPI_SETACTIVEWINDOWTRACKING, SPI_SETACTIVEWNDTRKTIMEOUT, SPI_SETACTIVEWNDTRKZORDER,
++};
++
++// Itni der hover karne pe focus badlega.
++const DELAY_MS: usize = 150;
++
++/// Note: in SET actions mein value hi pointer ki jagah jaati hai.
++fn apply(action: u32, value: usize) {
++    unsafe {
++        SystemParametersInfoW(
++            action,
++            0,
++            value as *mut c_void,
++            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
++        );
++    }
++}
++
++pub fn is_enabled() -> bool {
++    let mut on: i32 = 0;
++    unsafe {
++        SystemParametersInfoW(
++            SPI_GETACTIVEWINDOWTRACKING,
++            0,
++            &mut on as *mut i32 as *mut c_void,
++            0,
++        );
++    }
++    on != 0
++}
++
++pub fn set(on: bool) {
++    if on {
++        apply(SPI_SETACTIVEWNDTRKZORDER, 0); // focus do, upar mat lao
++        apply(SPI_SETACTIVEWNDTRKTIMEOUT, DELAY_MS);
++    }
++    apply(SPI_SETACTIVEWINDOWTRACKING, on as usize);
++}
+diff --git a/src/main.rs b/src/main.rs
+index b611434..6b0c413 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -2,6 +2,7 @@
+ #![windows_subsystem = "windows"]
+ 
+ mod drag;
++mod focus;
+ 
+ use std::ptr::{null, null_mut};
+ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+@@ -65,6 +66,7 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
+ struct Tray {
+     _icon: tray_icon::TrayIcon,
+     presets: Vec<(CheckMenuItem, u32)>,
++    focus_item: CheckMenuItem,
+     quit_id: MenuId,
+ }
+ 
+@@ -73,6 +75,13 @@ impl Tray {
+         if event.id == self.quit_id {
+             std::process::exit(0);
+         }
++        if event.id == *self.focus_item.id() {
++            // Click pe tick khud flip ho chuka hai.
++            focus::set(self.focus_item.is_checked());
++            // Windows ne jo actually save kiya, wahi dikhao.
++            self.focus_item.set_checked(focus::is_enabled());
++            return;
++        }
+         let Some(&(_, ms)) = self.presets.iter().find(|(item, _)| *item.id() == event.id) else {
+             return;
+         };
+@@ -99,8 +108,10 @@ fn build_tray() -> Tray {
+             (item, ms)
+         })
+         .collect();
++    let focus_item = CheckMenuItem::new("focus on hover", true, focus::is_enabled(), None);
+     let quit_item = MenuItem::new("quit", true, None);
+     menu.append(&submenu).unwrap();
++    menu.append(&focus_item).unwrap();
+     menu.append(&quit_item).unwrap();
+ 
+     let tray_icon = TrayIconBuilder::new()
+@@ -113,6 +124,7 @@ fn build_tray() -> Tray {
+     Tray {
+         _icon: tray_icon,
+         presets,
++        focus_item,
+         quit_id: quit_item.id().clone(),
+     }
+ }
+-- 
+2.43.0
