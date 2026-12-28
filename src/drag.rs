@@ -1,22 +1,26 @@
-//! Alt + left drag se window move.
+//! Alt + left drag se window move, Alt + Shift + left drag se resize.
 
 use std::cell::Cell;
 
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VK_MENU,
+    VK_MENU, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetClassNameW, GetWindowRect, IsZoomed, SetWindowPos, WindowFromPoint, GA_ROOT,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    GetAncestor, GetClassNameW, GetWindowLongW, GetWindowRect, IsZoomed, SetWindowPos,
+    WindowFromPoint, GA_ROOT, GWL_STYLE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, WS_THICKFRAME,
 };
+
+const MIN_SIZE: i32 = 120;
 
 #[derive(Clone, Copy)]
 struct Drag {
     hwnd: HWND,
     cursor: POINT,
     rect: RECT,
+    resize: bool,
 }
 
 thread_local! {
@@ -68,24 +72,43 @@ pub fn start(cursor: POINT) -> bool {
         if hwnd.is_null() || IsZoomed(hwnd) != 0 || is_shell(hwnd) {
             return false;
         }
+        let resize = key_down(VK_SHIFT);
+        // Fixed size windows (dialogs wagairah) resize nahi hongi.
+        if resize && GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME == 0 {
+            return false;
+        }
         let mut rect: RECT = std::mem::zeroed();
         if GetWindowRect(hwnd, &mut rect) == 0 {
             return false;
         }
-        DRAG.set(Some(Drag { hwnd, cursor, rect }));
+        DRAG.set(Some(Drag {
+            hwnd,
+            cursor,
+            rect,
+            resize,
+        }));
         mask_alt();
     }
     true
 }
 
-/// Mouse move pe window ko saath le chalo.
+/// Mouse move pe window ko move ya resize karo.
 pub fn update(cursor: POINT) {
     let Some(d) = DRAG.get() else { return };
-    let x = d.rect.left + cursor.x - d.cursor.x;
-    let y = d.rect.top + cursor.y - d.cursor.y;
-    let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    let dx = cursor.x - d.cursor.x;
+    let dy = cursor.y - d.cursor.y;
+    let common = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+
+    let (x, y, w, h, flags) = if d.resize {
+        // Top-left fixed, bottom-right cursor ke saath.
+        let w = (d.rect.right - d.rect.left + dx).max(MIN_SIZE);
+        let h = (d.rect.bottom - d.rect.top + dy).max(MIN_SIZE);
+        (0, 0, w, h, common | SWP_NOMOVE)
+    } else {
+        (d.rect.left + dx, d.rect.top + dy, 0, 0, common | SWP_NOSIZE)
+    };
     unsafe {
-        SetWindowPos(d.hwnd, std::ptr::null_mut(), x, y, 0, 0, flags);
+        SetWindowPos(d.hwnd, std::ptr::null_mut(), x, y, w, h, flags);
     }
 }
 
